@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Kalshi vs Options — Index Range Markets</title>
+<script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
+<style>
+  :root{
+    --bg:#0f1420; --panel:#171e2e; --panel2:#1e2740;
+    --edge:#2b3550; --txt:#e8ecf5; --muted:#93a0bd; --kalshi:#f5a623; --opt:#4f9dff;
+    --pm:#ff5470; --optexp:#4f9dff; --accent:#7c5cff;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;font-family:"Segoe UI",system-ui,Arial,sans-serif;background:var(--bg);color:var(--txt);}
+  header{padding:18px 24px;border-bottom:1px solid var(--edge);background:linear-gradient(180deg,#141b2b,#0f1420);}
+  header h1{margin:0;font-size:20px;font-weight:650;letter-spacing:.2px;}
+  header p{margin:4px 0 0;color:var(--muted);font-size:13px;}
+  .wrap{padding:18px 24px;max-width:1200px;margin:0 auto;}
+  .controls{display:flex;gap:14px;flex-wrap:wrap;align-items:flex-end;margin-bottom:16px;}
+  .ctrl{display:flex;flex-direction:column;gap:6px;}
+  .ctrl label{font-size:11px;text-transform:uppercase;letter-spacing:.6px;color:var(--muted);}
+  select{background:var(--panel2);color:var(--txt);border:1px solid var(--edge);border-radius:8px;
+    padding:9px 12px;font-size:14px;min-width:150px;outline:none;}
+  select:focus{border-color:var(--accent);}
+  #bucketSel{min-width:230px;}
+  .cards{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:14px;}
+  .card{background:var(--panel);border:1px solid var(--edge);border-radius:12px;padding:12px 16px;min-width:150px;}
+  .card .k{font-size:11px;text-transform:uppercase;letter-spacing:.6px;color:var(--muted);}
+  .card .v{font-size:18px;font-weight:650;margin-top:3px;}
+  .card.gap{border-color:var(--pm);background:rgba(255,84,112,.08);}
+  .card.gap .v{color:var(--pm);}
+  .pmdot{color:var(--pm)} .optdot{color:var(--optexp)}
+  #chart{background:var(--panel);border:1px solid var(--edge);border-radius:12px;padding:8px;}
+  .foot{color:var(--muted);font-size:12px;margin-top:12px;line-height:1.6;}
+  .legendnote{display:flex;gap:18px;flex-wrap:wrap;margin-top:8px;font-size:12px;color:var(--muted);}
+  .sw{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:6px;vertical-align:-1px;}
+</style>
+</head>
+<body>
+<header>
+  <h1>Kalshi vs. Options — Index Year‑End Range Markets</h1>
+  <p>Compare each Kalshi range contract (settlement date + strike bucket) against the option‑implied probability for the same bucket. The nearest listed option expiry differs from the Kalshi settlement date — that gap is highlighted on every chart.</p>
+</header>
+
+<div class="wrap">
+  <div class="controls">
+    <div class="ctrl">
+      <label for="indexSel">Index</label>
+      <select id="indexSel"></select>
+    </div>
+    <div class="ctrl">
+      <label for="expSel">Kalshi settlement (expiration)</label>
+      <select id="expSel"></select>
+    </div>
+    <div class="ctrl">
+      <label for="bucketSel">Strike bucket</label>
+      <select id="bucketSel"></select>
+    </div>
+  </div>
+
+  <div class="cards" id="cards"></div>
+
+  <div id="chart" style="height:520px;"></div>
+
+  <div class="legendnote">
+    <span><span class="sw" style="background:var(--kalshi)"></span>Kalshi close probability</span>
+    <span><span class="sw" style="background:var(--opt)"></span>Option‑implied probability</span>
+    <span><span class="sw" style="background:var(--pm)"></span>Kalshi settlement date</span>
+    <span><span class="sw" style="background:var(--optexp)"></span>Nearest option expiry</span>
+  </div>
+
+  <div class="foot" id="foot"></div>
+</div>
+
+<script src="dashboard_data.js"></script>
+<script>
+const DATA = (window.DASHBOARD_DATA || {pairs:[]}).pairs;
+
+const $index = document.getElementById('indexSel');
+const $exp   = document.getElementById('expSel');
+const $bucket= document.getElementById('bucketSel');
+const $cards = document.getElementById('cards');
+const $foot  = document.getElementById('foot');
+
+const uniq = a => [...new Set(a)];
+
+function fillIndex(){
+  const idxs = uniq(DATA.map(p=>p.index));
+  $index.innerHTML = idxs.map(i=>`<option>${i}</option>`).join('');
+}
+function fillExp(){
+  const idx = $index.value;
+  const exps = uniq(DATA.filter(p=>p.index===idx).map(p=>p.pm_exp)).sort();
+  $exp.innerHTML = exps.map(e=>`<option>${e}</option>`).join('');
+}
+function fillBucket(){
+  const idx=$index.value, exp=$exp.value;
+  const rows = DATA.filter(p=>p.index===idx && p.pm_exp===exp)
+                   .sort((a,b)=>(a.floor??-1)-(b.floor??-1));
+  $bucket.innerHTML = rows.map(p=>`<option value="${p.id}">${p.bucket}</option>`).join('');
+}
+
+function pctFmt(v){ return v==null? null : Math.round(v*1000)/10; }
+
+function stats(series){
+  const both = series.filter(s=>s.kalshi!=null && s.opt!=null);
+  if(both.length<3) return {n:both.length,corr:null,mad:null};
+  const k=both.map(s=>s.kalshi), o=both.map(s=>s.opt);
+  const mk=k.reduce((a,b)=>a+b,0)/k.length, mo=o.reduce((a,b)=>a+b,0)/o.length;
+  let num=0,dk=0,do_=0,mad=0;
+  for(let i=0;i<k.length;i++){num+=(k[i]-mk)*(o[i]-mo);dk+=(k[i]-mk)**2;do_+=(o[i]-mo)**2;mad+=Math.abs(k[i]-o[i]);}
+  const corr = (dk>0&&do_>0)? num/Math.sqrt(dk*do_):null;
+  return {n:both.length, corr, mad:mad/k.length};
+}
+
+function render(){
+  const id = $bucket.value;
+  const p = DATA.find(x=>x.id===id);
+  if(!p){ return; }
+
+  const dates = p.series.map(s=>s.date);
+  const kal   = p.series.map(s=>pctFmt(s.kalshi));
+  const opt   = p.series.map(s=>pctFmt(s.opt));
+
+  const st = stats(p.series);
+
+  // cards
+  $cards.innerHTML = `
+    <div class="card"><div class="k">Index</div><div class="v">${p.index}</div></div>
+    <div class="card"><div class="k"><span class="pmdot">●</span> Kalshi settlement</div><div class="v">${p.pm_exp}</div></div>
+    <div class="card"><div class="k"><span class="optdot">●</span> Nearest option expiry</div><div class="v">${p.opt_exp}</div></div>
+    <div class="card gap"><div class="k">Date mismatch</div><div class="v">${p.gap_days} days</div></div>
+    <div class="card"><div class="k">Overlap days</div><div class="v">${st.n}</div></div>
+    <div class="card"><div class="k">Corr · MeanAbsDiff</div><div class="v">${st.corr==null?'—':st.corr.toFixed(2)} · ${st.mad==null?'—':(st.mad*100).toFixed(1)+'pp'}</div></div>
+  `;
+
+  const traceK = {
+    x:dates, y:kal, name:'Kalshi prob', mode:'lines+markers', type:'scatter',
+    connectgaps:false, line:{color:'#f5a623',width:2}, marker:{size:4},
+    hovertemplate:'%{x}<br>Kalshi: %{y:.1f}%<extra></extra>'
+  };
+  const traceO = {
+    x:dates, y:opt, name:'Option‑implied prob', mode:'lines+markers', type:'scatter',
+    connectgaps:false, line:{color:'#4f9dff',width:2}, marker:{size:4},
+    hovertemplate:'%{x}<br>Options: %{y:.1f}%<extra></extra>'
+  };
+
+  const pm = p.pm_exp, oe = p.opt_exp;
+  const addDays=(iso,n)=>{const d=new Date(iso+'T00:00:00');d.setDate(d.getDate()+n);return d.toISOString().slice(0,10);};
+  const xEnd = addDays(pm, 12);
+  const layout = {
+    paper_bgcolor:'#171e2e', plot_bgcolor:'#171e2e',
+    font:{color:'#e8ecf5'},
+    margin:{l:55,r:25,t:30,b:45},
+    xaxis:{gridcolor:'#26304a', zeroline:false, title:'Date', range:[dates[0], xEnd]},
+    yaxis:{gridcolor:'#26304a', zeroline:false, title:'Probability (%)', rangemode:'tozero'},
+    legend:{orientation:'h', y:1.12, x:0},
+    hovermode:'x unified',
+    shapes:[
+      // shaded band between option expiry and Kalshi settlement -> the date mismatch
+      {type:'rect', xref:'x', yref:'paper', x0:oe, x1:pm, y0:0, y1:1,
+        fillcolor:'rgba(255,84,112,.10)', line:{width:0}},
+      // option expiry line
+      {type:'line', xref:'x', yref:'paper', x0:oe, x1:oe, y0:0, y1:1,
+        line:{color:'#4f9dff', width:1.5, dash:'dot'}},
+      // Kalshi settlement line
+      {type:'line', xref:'x', yref:'paper', x0:pm, x1:pm, y0:0, y1:1,
+        line:{color:'#ff5470', width:1.5, dash:'dash'}},
+    ],
+    annotations:[
+      {x:oe, y:1.02, xref:'x', yref:'paper', text:'opt expiry '+oe, showarrow:false,
+        font:{color:'#4f9dff', size:11}, xanchor:'right'},
+      {x:pm, y:1.02, xref:'x', yref:'paper', text:'Kalshi '+pm+' ('+p.gap_days+'d)', showarrow:false,
+        font:{color:'#ff5470', size:11}, xanchor:'left'},
+    ]
+  };
+
+  Plotly.react('chart',[traceO,traceK],layout,{responsive:true,displayModeBar:false});
+
+  $foot.innerHTML = `<b>Bucket:</b> ${p.bucket} &nbsp;•&nbsp; <b>${p.index}</b> range settling ${p.pm_exp}.
+    Option‑implied probability is derived from the ${p.index} call chain at the nearest listed expiry
+    (${p.opt_exp}) via the risk‑neutral CDF F(K)=clip(1+∂C/∂K,0,1), isotonic‑smoothed, undiscounted.
+    The pink band marks the <b>${p.gap_days}-day</b> gap between the option expiry and the Kalshi settlement date —
+    the two instruments do not resolve on the same day.`;
+}
+
+$index.addEventListener('change',()=>{fillExp();fillBucket();render();});
+$exp.addEventListener('change',()=>{fillBucket();render();});
+$bucket.addEventListener('change',render);
+
+// init: default to a dense, illustrative pair if present (SPX 2025 ATM)
+fillIndex();
+$index.value = DATA.some(p=>p.index==='SPX')?'SPX':$index.value;
+fillExp();
+if([...$exp.options].some(o=>o.value==='2025-12-31')) $exp.value='2025-12-31';
+fillBucket();
+const atm=[...$bucket.options].find(o=>/6,?800/.test(o.textContent));
+if(atm) $bucket.value=atm.value;
+render();
+</script>
+</body>
+</html>
